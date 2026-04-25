@@ -22,7 +22,8 @@ class CoherenceDynamicsModule(nn.Module):
     Computes coherence-based learning dynamics using harmonic modulation.
     
     Args:
-        psi_base (float): High-inertia baseline for theta scaling. Default: 42.0
+        psi_base (float): Additive baseline for theta scaling. Default: 1.0
+            Set higher (e.g. 42.0) only when studying high-inertia regime effects.
         lambda_coherence (float): Weight for coherence loss term. Default: 0.01
         phi (float): Golden ratio for quasi-periodic schedules. Default: 1.61803398875
         harmonics (list): Multi-scale harmonic frequencies. Default: [1, 3, 6, 9, 11]
@@ -30,7 +31,7 @@ class CoherenceDynamicsModule(nn.Module):
     
     def __init__(
         self,
-        psi_base: float = 42.0,
+        psi_base: float = 1.0,
         lambda_coherence: float = 0.01,
         phi: float = 1.61803398875,
         harmonics: list = None,
@@ -197,7 +198,7 @@ class CoherenceDynamicsModule(nn.Module):
         # Scale harmonic contribution by base theta
         harmonic_multiplier = base_theta_val * (harmonic_sum / len(self.harmonics))
         
-        # Final theta = harmonic modulation + high-inertia baseline
+        # Final theta = harmonic modulation + additive baseline (psi_base)
         theta_full = harmonic_multiplier + self.psi_base
         
         # Apply EMA for smooth theta evolution

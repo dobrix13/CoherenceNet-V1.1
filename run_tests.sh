@@ -8,9 +8,9 @@
 # 2. exp_robustness.py   - Noise resistance test
 # 3. exp_ablation.py     - Multi-scale vs single-scale exploration
 # 4. exp_minimal_proof.py - Fast proof + ablations
-# 5. exp_field_dynamics.py - Seed-of-Life field engine
-# 6. exp_neural_coherence.py - Field-coupled neural activation
-# 7. exp_semantic_field.py - Oracle+Field+Neural hybrid
+# 5. exp_spatial_coherence_field.py - Spatial wave-field coherence simulator
+# 6. exp_neural_coherence.py       - Field-coupled neural activation
+# 7. exp_hybrid_coherence_pipeline.py - Semantic anchor + field + neural hybrid
 #
 # Usage:
 #   bash run_tests.sh
@@ -68,17 +68,17 @@ if [ ! -f "experiments/exp_convergence.py" ]; then echo "❌ Error: experiments/
 if [ ! -f "experiments/exp_robustness.py" ]; then echo "❌ Error: experiments/exp_robustness.py not found"; exit 1; fi
 if [ ! -f "experiments/exp_ablation.py" ]; then echo "❌ Error: experiments/exp_ablation.py not found"; exit 1; fi
 if [ ! -f "experiments/exp_minimal_proof.py" ]; then echo "❌ Error: experiments/exp_minimal_proof.py not found"; exit 1; fi
-if [ ! -f "experiments/exp_field_dynamics.py" ]; then echo "❌ Error: experiments/exp_field_dynamics.py not found"; exit 1; fi
+if [ ! -f "experiments/exp_spatial_coherence_field.py" ]; then echo "❌ Error: experiments/exp_spatial_coherence_field.py not found"; exit 1; fi
 if [ ! -f "experiments/exp_neural_coherence.py" ]; then echo "❌ Error: experiments/exp_neural_coherence.py not found"; exit 1; fi
-if [ ! -f "experiments/exp_semantic_field.py" ]; then echo "❌ Error: experiments/exp_semantic_field.py not found"; exit 1; fi
+if [ ! -f "experiments/exp_hybrid_coherence_pipeline.py" ]; then echo "❌ Error: experiments/exp_hybrid_coherence_pipeline.py not found"; exit 1; fi
 
 run_exp "EXPERIMENT 1: CONVERGENCE SPEED" "$PYTHON experiments/exp_convergence.py"
 run_exp "EXPERIMENT 2: NOISE ROBUSTNESS" "$PYTHON experiments/exp_robustness.py"
 run_exp "EXPERIMENT 3: ABLATION STUDY" "$PYTHON experiments/exp_ablation.py"
 run_exp "EXPERIMENT 4: FAST PROOF" "$PYTHON experiments/exp_minimal_proof.py"
-run_exp "EXPERIMENT 5: FIELD DYNAMICS" "$PYTHON experiments/exp_field_dynamics.py --steps 240 --grid 96 --psi-base 27.0 --source-gain 0.7"
+run_exp "EXPERIMENT 5: SPATIAL COHERENCE FIELD" "$PYTHON experiments/exp_spatial_coherence_field.py --steps 240 --grid 96 --psi-base 27.0 --source-gain 0.7"
 run_exp "EXPERIMENT 6: NEURAL COHERENCE" "$PYTHON experiments/exp_neural_coherence.py"
-run_exp "EXPERIMENT 7: SEMANTIC FIELD HYBRID" "$PYTHON experiments/exp_semantic_field.py"
+run_exp "EXPERIMENT 7: HYBRID COHERENCE PIPELINE" "$PYTHON experiments/exp_hybrid_coherence_pipeline.py"
 
 echo ""
 echo "═══════════════════════════════════════════════════════════════════"
@@ -93,7 +93,7 @@ echo "   • results/exp_ablation.png"
 echo "   • results/exp_minimal_proof_multiseed.png"
 echo "   • results/exp_field_dynamics_grid96_steps240_psi27.0.png"
 echo "   • results/exp_neural_coherence.png"
-echo "   • results/exp_semantic_field.png"
+echo "   • results/exp_hybrid_coherence_pipeline.png"
 echo ""
 echo "📖 For detailed analysis, see README.md"
 echo ""

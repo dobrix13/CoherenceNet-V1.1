@@ -23,9 +23,9 @@ $experiments = @(
     @{ Name = "EXPERIMENT 2: NOISE ROBUSTNESS"; Cmd = "experiments/exp_robustness.py" },
     @{ Name = "EXPERIMENT 3: ABLATION STUDY"; Cmd = "experiments/exp_ablation.py" },
     @{ Name = "EXPERIMENT 4: FAST PROOF"; Cmd = "experiments/exp_minimal_proof.py" },
-    @{ Name = "EXPERIMENT 5: FIELD DYNAMICS"; Cmd = "experiments/exp_field_dynamics.py --steps 240 --grid 96 --psi-base 27.0 --source-gain 0.7" },
+    @{ Name = "EXPERIMENT 5: SPATIAL COHERENCE FIELD"; Cmd = "experiments/exp_spatial_coherence_field.py --steps 240 --grid 96 --psi-base 27.0 --source-gain 0.7" },
     @{ Name = "EXPERIMENT 6: NEURAL COHERENCE"; Cmd = "experiments/exp_neural_coherence.py" },
-    @{ Name = "EXPERIMENT 7: SEMANTIC FIELD HYBRID"; Cmd = "experiments/exp_semantic_field.py" }
+    @{ Name = "EXPERIMENT 7: HYBRID COHERENCE PIPELINE"; Cmd = "experiments/exp_hybrid_coherence_pipeline.py" }
 )
 
 foreach ($exp in $experiments) {
