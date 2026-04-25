@@ -1,0 +1,67 @@
+param(
+    [string]$PythonExe = "c:/Users/aldis/Desktop/Create with Code/coherencenet/.venv/Scripts/python.exe"
+)
+
+$ErrorActionPreference = "Stop"
+
+Write-Host "═══════════════════════════════════════════════════════════════════"
+Write-Host "  CoherenceNet V1.1 - Full Test Suite (PowerShell)"
+Write-Host "═══════════════════════════════════════════════════════════════════"
+Write-Host ""
+
+if (-not (Test-Path $PythonExe)) {
+    throw "Python executable not found: $PythonExe"
+}
+
+if (-not (Test-Path "results")) {
+    New-Item -ItemType Directory -Path "results" | Out-Null
+    Write-Host "Created results/ directory"
+}
+
+$experiments = @(
+    @{ Name = "EXPERIMENT 1: CONVERGENCE SPEED"; Cmd = "experiments/exp_convergence.py" },
+    @{ Name = "EXPERIMENT 2: NOISE ROBUSTNESS"; Cmd = "experiments/exp_robustness.py" },
+    @{ Name = "EXPERIMENT 3: ABLATION STUDY"; Cmd = "experiments/exp_ablation.py" },
+    @{ Name = "EXPERIMENT 4: FAST PROOF"; Cmd = "experiments/exp_minimal_proof.py" },
+    @{ Name = "EXPERIMENT 5: FIELD DYNAMICS"; Cmd = "experiments/exp_field_dynamics.py --steps 240 --grid 96 --psi-base 27.0 --source-gain 0.7" },
+    @{ Name = "EXPERIMENT 6: NEURAL COHERENCE"; Cmd = "experiments/exp_neural_coherence.py" },
+    @{ Name = "EXPERIMENT 7: SEMANTIC FIELD HYBRID"; Cmd = "experiments/exp_semantic_field.py" }
+)
+
+foreach ($exp in $experiments) {
+    Write-Host ""
+    Write-Host "═══════════════════════════════════════════════════════════════════"
+    Write-Host "  $($exp.Name)"
+    Write-Host "═══════════════════════════════════════════════════════════════════"
+    Write-Host ""
+
+    $parts = $exp.Cmd.Split(" ")
+    $script = $parts[0]
+    if (-not (Test-Path $script)) {
+        throw "Missing script: $script"
+    }
+
+    & $PythonExe @parts
+    if ($LASTEXITCODE -ne 0) {
+        throw "$($exp.Name) failed with exit code $LASTEXITCODE"
+    }
+
+    Write-Host "✅ $($exp.Name) completed successfully"
+}
+
+Write-Host ""
+Write-Host "═══════════════════════════════════════════════════════════════════"
+Write-Host "  TEST SUITE COMPLETE ✅"
+Write-Host "═══════════════════════════════════════════════════════════════════"
+Write-Host ""
+Write-Host "Generated Results:"
+Write-Host "  - results/exp_convergence.png"
+Write-Host "  - results/exp_convergence_metrics.png"
+Write-Host "  - results/exp_robustness.png"
+Write-Host "  - results/exp_ablation.png"
+Write-Host "  - results/exp_minimal_proof_multiseed.png"
+Write-Host "  - results/exp_field_dynamics_grid96_steps240_psi27.0.png"
+Write-Host "  - results/exp_neural_coherence.png"
+Write-Host "  - results/exp_semantic_field.png"
+Write-Host ""
+Write-Host "See README.md for interpretation and Chapter 11 wrap-up."

@@ -1,0 +1,14 @@
+[
+  {
+    "best_clean_gain_pp": 0.6999999999999951,
+    "best_noisy_gain_pp": -2.899999999999997,
+    "final_clean_gain_pp": 0.6999999999999951,
+    "final_noisy_gain_pp": -2.899999999999997
+  },
+  {
+    "best_clean_gain_pp": -1.8000000000000016,
+    "best_noisy_gain_pp": -1.6000000000000014,
+    "final_clean_gain_pp": -1.8000000000000016,
+    "final_noisy_gain_pp": -1.6000000000000014
+  }
+]

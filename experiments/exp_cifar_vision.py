@@ -1,0 +1,383 @@
+"""
+Experiment 6: CoherenceNet Vision Prototype on CIFAR-10.
+
+This prototype compares a standard CNN against a theta-aware CNN built with:
+- psi_base=27.0
+- channel plan [27, 54, 108]
+- ThetaAwareConv2d filters
+
+The goal is to test whether coherence-aware filter scaling improves robustness
+under label corruption and noisy evaluation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import random
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset, Subset
+from torchvision import datasets, transforms
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from core import CoherenceDynamicsModule, HarmonicOptimizer, ThetaAwareVisionNet
+
+
+class AddGaussianNoise:
+    """Applies additive Gaussian noise to a tensor image."""
+
+    def __init__(self, std: float = 0.15):
+        self.std = std
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        if self.std <= 0:
+            return x
+        return x + torch.randn_like(x) * self.std
+
+
+class StandardVisionNet(nn.Module):
+    """Standard CNN baseline with the same 27-based channel plan."""
+
+    def __init__(self, channels: Tuple[int, int, int] = (27, 54, 108), num_classes: int = 10):
+        super().__init__()
+        c1, c2, c3 = channels
+        self.features = nn.Sequential(
+            nn.Conv2d(3, c1, kernel_size=3, padding=1),
+            nn.BatchNorm2d(c1),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),
+            nn.Conv2d(c1, c2, kernel_size=3, padding=1),
+            nn.BatchNorm2d(c2),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),
+            nn.Conv2d(c2, c3, kernel_size=3, padding=1),
+            nn.BatchNorm2d(c3),
+            nn.ReLU(inplace=True),
+            nn.AdaptiveAvgPool2d((1, 1)),
+        )
+        self.head = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(c3, c2),
+            nn.ReLU(inplace=True),
+            nn.Dropout(p=0.2),
+            nn.Linear(c2, num_classes),
+        )
+
+    def forward(self, x: torch.Tensor, return_activations: bool = False):
+        feat = self.features(x)
+        activations = feat.flatten(1)
+        logits = self.head(feat)
+        if return_activations:
+            return logits, activations
+        return logits
+
+
+class NoisyLabelDataset(Dataset):
+    """Wrap CIFAR-10 and inject label noise reproducibly."""
+
+    def __init__(self, base_dataset: datasets.CIFAR10, noise_ratio: float, seed: int):
+        self.base_dataset = base_dataset
+        self.targets = np.array(base_dataset.targets, dtype=np.int64)
+
+        noise_ratio = max(0.0, min(1.0, noise_ratio))
+        if noise_ratio > 0:
+            rng = np.random.default_rng(seed)
+            n_corrupt = int(len(self.targets) * noise_ratio)
+            indices = rng.choice(len(self.targets), size=n_corrupt, replace=False)
+            corrupt = rng.integers(0, 10, size=n_corrupt)
+            self.targets[indices] = corrupt
+
+    def __len__(self) -> int:
+        return len(self.base_dataset)
+
+    def __getitem__(self, index: int):
+        x, _ = self.base_dataset[index]
+        return x, int(self.targets[index])
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def maybe_subset(dataset: Dataset, subset_size: int) -> Dataset:
+    if subset_size <= 0 or subset_size >= len(dataset):
+        return dataset
+    return Subset(dataset, list(range(subset_size)))
+
+
+def build_dataloaders(args: argparse.Namespace) -> Tuple[DataLoader, DataLoader, DataLoader]:
+    mean = (0.4914, 0.4822, 0.4465)
+    std = (0.2470, 0.2435, 0.2616)
+
+    train_tf = transforms.Compose([
+        transforms.RandomHorizontalFlip(),
+        transforms.RandomCrop(32, padding=4),
+        transforms.ToTensor(),
+        transforms.Normalize(mean, std),
+    ])
+    clean_test_tf = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(mean, std),
+    ])
+    noisy_test_tf = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(mean, std),
+        AddGaussianNoise(std=args.noise_std),
+    ])
+
+    root = Path(args.data_dir)
+    train_base = datasets.CIFAR10(root=str(root), train=True, download=True, transform=train_tf)
+    test_clean = datasets.CIFAR10(root=str(root), train=False, download=True, transform=clean_test_tf)
+    test_noisy = datasets.CIFAR10(root=str(root), train=False, download=True, transform=noisy_test_tf)
+
+    train_ds: Dataset = NoisyLabelDataset(train_base, noise_ratio=args.label_noise, seed=args.seed)
+    train_ds = maybe_subset(train_ds, args.train_subset)
+    test_clean = maybe_subset(test_clean, args.test_subset)
+    test_noisy = maybe_subset(test_noisy, args.test_subset)
+
+    pin_memory = torch.cuda.is_available()
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=pin_memory)
+    clean_loader = DataLoader(test_clean, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=pin_memory)
+    noisy_loader = DataLoader(test_noisy, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=pin_memory)
+    return train_loader, clean_loader, noisy_loader
+
+
+def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> float:
+    model.eval()
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device)
+            y = y.to(device)
+            logits = model(x)
+            preds = torch.argmax(logits, dim=1)
+            correct += (preds == y).sum().item()
+            total += y.size(0)
+    return correct / max(1, total)
+
+
+def train_baseline_epoch(model: nn.Module, loader: DataLoader, optimizer: torch.optim.Optimizer, criterion: nn.Module, device: torch.device) -> float:
+    model.train()
+    running_loss = 0.0
+    total = 0
+    for x, y in loader:
+        x = x.to(device)
+        y = y.to(device)
+        optimizer.zero_grad()
+        logits = model(x)
+        loss = criterion(logits, y)
+        loss.backward()
+        optimizer.step()
+        running_loss += loss.item() * y.size(0)
+        total += y.size(0)
+    return running_loss / max(1, total)
+
+
+def train_coherence_epoch(
+    model: ThetaAwareVisionNet,
+    loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    harmonic_optimizer: HarmonicOptimizer,
+    cdm: CoherenceDynamicsModule,
+    criterion: nn.Module,
+    device: torch.device,
+    step_start: int,
+) -> Tuple[float, float, int]:
+    model.train()
+    running_loss = 0.0
+    theta_sum = 0.0
+    total = 0
+    n_batches = 0
+    step_t = step_start
+
+    for x, y in loader:
+        x = x.to(device)
+        y = y.to(device)
+
+        optimizer.zero_grad()
+        logits, activations = model(x, return_activations=True)
+        loss_task = criterion(logits, y)
+        loss_task.backward(retain_graph=True)
+
+        theta_full, _, _, _, base_theta_tensor = cdm(activations, model, step_t)
+        model.set_theta(theta_full)
+        loss_total = loss_task - (cdm.lambda_coherence * base_theta_tensor)
+
+        optimizer.zero_grad()
+        loss_total.backward()
+        harmonic_optimizer.step_with_coherence(theta_full, cdm.psi_base)
+
+        batch_size = y.size(0)
+        running_loss += loss_task.item() * batch_size
+        theta_sum += float(theta_full)
+        total += batch_size
+        n_batches += 1
+        step_t += 1
+
+    return running_loss / max(1, total), theta_sum / max(1, n_batches), step_t
+
+
+def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> None:
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"cifar_vision_e{args.epochs}_ln{args.label_noise}_ns{args.noise_std}_psi{args.psi_base}_s{args.seed}"
+
+    metrics_path = output_dir / f"{stem}.json"
+    with metrics_path.open("w", encoding="utf-8") as handle:
+        json.dump(history, handle, indent=2)
+
+    epochs = np.arange(1, len(history["loss_a"]) + 1)
+    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
+
+    ax = axes[0]
+    ax.plot(epochs, history["loss_a"], label="Standard CNN", linewidth=2)
+    ax.plot(epochs, history["loss_b"], label="ThetaAware CNN", linewidth=2)
+    ax.set_title("Training Loss")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("CrossEntropy")
+    ax.grid(alpha=0.3)
+    ax.legend()
+
+    ax = axes[1]
+    ax.plot(epochs, history["clean_acc_a"], label="Standard clean", linewidth=2)
+    ax.plot(epochs, history["clean_acc_b"], label="ThetaAware clean", linewidth=2)
+    ax.plot(epochs, history["noisy_acc_a"], label="Standard noisy", linestyle="--", linewidth=2)
+    ax.plot(epochs, history["noisy_acc_b"], label="ThetaAware noisy", linestyle="--", linewidth=2)
+    ax.set_title("CIFAR-10 Accuracy")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Accuracy")
+    ax.grid(alpha=0.3)
+    ax.legend()
+
+    ax = axes[2]
+    ax.plot(epochs, history["theta_b"], label="Theta", color="purple", linewidth=2)
+    ax.set_title("Theta Evolution")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Theta")
+    ax.grid(alpha=0.3)
+    ax.legend()
+
+    fig.tight_layout()
+    fig_path = output_dir / f"{stem}.png"
+    fig.savefig(fig_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    print("\nSaved outputs:")
+    print(f"- {metrics_path}")
+    print(f"- {fig_path}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="CoherenceNet vision prototype on CIFAR-10")
+    parser.add_argument("--epochs", type=int, default=6)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight-decay", type=float, default=5e-4)
+    parser.add_argument("--psi-base", type=float, default=27.0)
+    parser.add_argument("--lambda-coherence", type=float, default=0.01)
+    parser.add_argument("--label-noise", type=float, default=0.1)
+    parser.add_argument("--noise-std", type=float, default=0.15)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--device", type=str, default="")
+    parser.add_argument("--train-subset", type=int, default=12000)
+    parser.add_argument("--test-subset", type=int, default=3000)
+    parser.add_argument("--data-dir", type=str, default="data")
+    parser.add_argument("--output-dir", type=str, default="results")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    seed_everything(args.seed)
+
+    device = torch.device(args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu"))
+    print("=" * 70)
+    print("EXPERIMENT 6: COHERENCENET VISION")
+    print("=" * 70)
+    print(
+        f"Config | epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}, "
+        f"psi={args.psi_base}, label_noise={args.label_noise}, noise_std={args.noise_std}"
+    )
+    print(f"Using device: {device}")
+
+    train_loader, clean_loader, noisy_loader = build_dataloaders(args)
+
+    baseline = StandardVisionNet().to(device)
+    init_state = copy.deepcopy(baseline.state_dict())
+
+    model_a = StandardVisionNet().to(device)
+    model_a.load_state_dict(copy.deepcopy(init_state))
+    opt_a = torch.optim.Adam(model_a.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+
+    model_b = ThetaAwareVisionNet(psi_base=args.psi_base).to(device)
+    model_b.load_state_dict(copy.deepcopy(init_state), strict=False)
+    opt_b = torch.optim.Adam(model_b.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    cdm = CoherenceDynamicsModule(
+        psi_base=args.psi_base,
+        lambda_coherence=args.lambda_coherence,
+        exclude_self_similarity=True,
+    )
+    harmonic_opt = HarmonicOptimizer(opt_b, base_lr=args.lr)
+    criterion = nn.CrossEntropyLoss()
+
+    history: Dict[str, List[float]] = {
+        "loss_a": [],
+        "loss_b": [],
+        "clean_acc_a": [],
+        "clean_acc_b": [],
+        "noisy_acc_a": [],
+        "noisy_acc_b": [],
+        "theta_b": [],
+    }
+
+    step_t = 0
+    for epoch in range(1, args.epochs + 1):
+        loss_a = train_baseline_epoch(model_a, train_loader, opt_a, criterion, device)
+        loss_b, theta_b, step_t = train_coherence_epoch(model_b, train_loader, opt_b, harmonic_opt, cdm, criterion, device, step_t)
+
+        clean_a = evaluate(model_a, clean_loader, device)
+        clean_b = evaluate(model_b, clean_loader, device)
+        noisy_a = evaluate(model_a, noisy_loader, device)
+        noisy_b = evaluate(model_b, noisy_loader, device)
+
+        history["loss_a"].append(loss_a)
+        history["loss_b"].append(loss_b)
+        history["clean_acc_a"].append(clean_a)
+        history["clean_acc_b"].append(clean_b)
+        history["noisy_acc_a"].append(noisy_a)
+        history["noisy_acc_b"].append(noisy_b)
+        history["theta_b"].append(theta_b)
+
+        print(
+            f"Epoch {epoch:02d}/{args.epochs} | Loss A:{loss_a:.4f} B:{loss_b:.4f} | "
+            f"Clean A:{clean_a:.4f} B:{clean_b:.4f} | "
+            f"Noisy A:{noisy_a:.4f} B:{noisy_b:.4f} | Theta:{theta_b:.3f}"
+        )
+
+    save_outputs(args, history)
+
+    print("\nSummary:")
+    print(f"- Best clean gain: {(max(history['clean_acc_b']) - max(history['clean_acc_a'])) * 100:+.2f} pp")
+    print(f"- Best noisy gain: {(max(history['noisy_acc_b']) - max(history['noisy_acc_a'])) * 100:+.2f} pp")
+    print("=" * 70)
+
+
+if __name__ == "__main__":
+    main()
