@@ -2,11 +2,11 @@
 
 **A Novel PyTorch Framework for Learning with Internal Structural Coherence**
 
-CoherenceNet optimizes for both external task loss and internal network coherence. It uses a closed-loop feedback mechanism where real-time coherence metrics (C_t, R_t, D_t) modulate learning rates and layer topologies via quasi-periodic multi-scale schedules.
+CoherenceNet optimizes for both external task loss and internal network coherence. It uses a closed-loop feedback mechanism where real-time coherence metrics ($C(t)$, $R(t)$, $D(t)$) modulate learning rates and layer topologies via quasi-periodic multi-scale schedules.
 
 **Manifest:** CoherenceNet is not a speed race against conventional baselines. It is an architecture-level attempt to build learners that remain task-capable while refusing to blindly assimilate incoherent or toxic internal dynamics.
 
-**V1.1 Pure-Math Edition:** Main experiments now use cross-coherence by default (`exclude_self_similarity=True`), excluding self-similarity diagonal terms from C(t). This removes small-batch bias and reports cleaner phase-space coherence.
+**V1.1 Pure-Math Edition:** Main experiments now use cross-coherence by default (`exclude_self_similarity=True`), excluding self-similarity diagonal terms from $C(t)$. This removes small-batch bias and reports cleaner phase-space coherence.
 
 ---
 
@@ -16,13 +16,13 @@ CoherenceNet optimizes for both external task loss and internal network coherenc
 
 CoherenceNet introduces three internal state measurements that inform the optimization process:
 
-1. **C(t) - Representation Coherence**: Mean cosine similarity of hidden activations. Measures how aligned the internal representations are.
+1. **$C(t)$ - Representation Coherence**: Mean cosine similarity of hidden activations. Measures how aligned the internal representations are.
 
-2. **R(t) - Gradient Stability**: Inverse of gradient norm variance (smoothness). High R_t indicates stable, predictable gradients; low R_t suggests chaotic learning dynamics.
+2. **$R(t)$ - Gradient Stability**: Inverse of gradient norm variance (smoothness). High $R(t)$ indicates stable, predictable gradients; low $R(t)$ suggests chaotic learning dynamics.
 
-3. **D(t) - Activation Entropy**: KL divergence between batch activations and global mean. Detects when activations collapse or diverge abnormally.
+3. **$D(t)$ - Activation Entropy**: KL divergence between batch activations and global mean. Detects when activations collapse or diverge abnormally.
 
-These metrics feed into a **harmonic coherence field** Θ(t) that dynamically modulates:
+These metrics feed into a **harmonic coherence field** $\Theta(t)$ that dynamically modulates:
 - Learning rate (via `HarmonicOptimizer`)
 - Layer normalization scaling (via `ThetaAwareLayerNorm`)
 - Dropout probability (via `ThetaAwareDropout`)
@@ -31,9 +31,9 @@ These metrics feed into a **harmonic coherence field** Θ(t) that dynamically mo
 
 The core update rule applies **logarithmic stabilization** to prevent gradient explosions:
 
-$$\text{base\_theta} = \log\left(\frac{C_t \cdot R_t}{D_t + \epsilon} + 1.0\right)$$
+$$\text{base}_{\text{theta}} = \log\left(\frac{C_t \cdot R_t}{D_t + \epsilon} + 1.0\right)$$
 
-$$\Theta(t) = \left(\text{base\_theta} \cdot \frac{1}{N}\sum_{n \in H} \sin(t \cdot n \cdot \phi \cdot \pi)\right) + \psi_{\text{base}}$$
+$$\Theta(t) = \left(\text{base}_{\text{theta}} \cdot \frac{1}{N}\sum_{n \in H} \sin(t \cdot n \cdot \phi \cdot \pi)\right) + \psi_{\text{base}}$$
 
 Where:
 - $\phi = 1.618...$ (golden ratio) enables quasi-periodic exploration
@@ -45,7 +45,7 @@ Where:
 
 ## Directory Structure
 
-```
+```text
 coherencenet/
 ├── README.md                           # This file
 ├── core/
@@ -100,7 +100,7 @@ loss_total = loss_task - (cdm.lambda_coherence * base_theta_tensor)
 - `compute_C_t()`: Representation similarity via cosine activation matrix
 - `compute_R_t()`: Gradient stability (inverse of variance)
 - `compute_D_t()`: Entropy of activation distribution
-- `forward()`: Computes Θ(t) with harmonic modulation
+- `forward()`: Computes $\Theta(t)$ with harmonic modulation
 - `reset_state()`: Clears EMA buffers between runs
 
 ---
@@ -157,7 +157,7 @@ dropout.set_theta(theta_value)
 output = dropout(x)
 ```
 
-When $\Theta(t)$ is high (coherent): Lower dropout probability (preserve features)
+When $\Theta(t)$ is high (coherent): Lower dropout probability (preserve features)  
 When $\Theta(t)$ is low (incoherent): Higher dropout probability (add regularization)
 
 ---
@@ -176,7 +176,7 @@ When $\Theta(t)$ is low (incoherent): Higher dropout probability (add regulariza
 
 **Output:**
 - Left plot: Task loss comparison
-- Right plot: Coherence field Θ(t) evolution
+- Right plot: Coherence field $\Theta(t)$ evolution
 - Metrics: Final loss, convergence epoch (loss < 0.1)
 
 **Expected:** CoherenceNet shows smoother convergence and potentially reaches lower final loss.
@@ -193,14 +193,13 @@ When $\Theta(t)$ is low (incoherent): Higher dropout probability (add regulariza
 - Measure test accuracy at each epoch
 
 **Key Insight:**
-The D(t) entropy metric detects when the network tries to fit noise. CoherenceNet's coherence loss `- λ * base_theta_tensor` penalizes learning patterns that reduce internal harmony, making it naturally resistant to overfitting.
+The $D(t)$ entropy metric detects when the network tries to fit noise. CoherenceNet's coherence loss `- λ * base_theta_tensor` penalizes learning patterns that reduce internal harmony, making it naturally resistant to overfitting.
 
 **Output:**
 - Left plot: Test accuracy comparison
-- Right plot: Θ(t) under noisy training data
+- Right plot: $\Theta(t)$ under noisy training data
 
-**Expected:** 
-- Adam: Overfits early, then accuracy drops as it memorizes noise
+**Expected:** - Adam: Overfits early, then accuracy drops as it memorizes noise
 - CoherenceNet: Maintains higher test accuracy by resisting noise
 
 ---
@@ -215,7 +214,7 @@ The D(t) entropy metric detects when the network tries to fit noise. CoherenceNe
 
 **Output:**
 - Left plot: Loss convergence curves
-- Right plot: Θ(t) dynamics comparison
+- Right plot: $\Theta(t)$ dynamics comparison
 
 **Expected:** Multi-scale exploration provides richer dynamics and better convergence properties.
 
@@ -224,7 +223,7 @@ The D(t) entropy metric detects when the network tries to fit noise. CoherenceNe
 ### Chapter 11 Empirical Wrap-Up (Hybrid Validation)
 
 This project now includes a full hybrid validation path that connects:
-- Oracle semantic resonance (C(t), D(t), 68 anchors)
+- Oracle semantic resonance ($C(t)$, $D(t)$, 68 anchors)
 - Seed-of-Life spatial field dynamics
 - Neural gate modulation in supervised learning
 
@@ -261,7 +260,7 @@ Primary artifact:
 #### Experiment 7: Semantic-Field Hybrid (`exp_semantic_field.py`)
 
 Purpose:
-- Couple Oracle metrics stream (C(t), D(t), semantic resonance)
+- Couple Oracle metrics stream ($C(t)$, $D(t)$, semantic resonance)
 - Drive field dynamics and neural gates in a single end-to-end loop
 
 Observed outcome:
@@ -324,8 +323,8 @@ python experiments/exp_semantic_field.py
 ### Output Files
 
 All plots are saved to `results/`:
-- `exp_convergence.png` - Convergence curves and Θ(t)
-- `exp_convergence_metrics.png` - Detailed C, R, D metrics
+- `exp_convergence.png` - Convergence curves and $\Theta(t)$
+- `exp_convergence_metrics.png` - Detailed $C$, $R$, $D$ metrics
 - `exp_robustness.png` - Test accuracy under noise
 - `exp_ablation.png` - Full vs ablated comparison
 - `exp_minimal_proof_multiseed.png` - Fast-proof multi-seed summary
@@ -348,7 +347,7 @@ Any researcher can clone, run, and regenerate the full 7-experiment pipeline.
 
 ## Dependencies
 
-```
+```text
 torch>=1.9.0
 numpy>=1.19.0
 matplotlib>=3.3.0
@@ -365,10 +364,10 @@ pip install torch numpy matplotlib
 
 ### Why Logarithmic Stabilization?
 
-Without the logarithm, gradients can explode when entropy D_t becomes very small:
-- Direct formula: $\text{base\_theta} = \frac{C_t \cdot R_t}{D_t + \epsilon}$
+Without the logarithm, gradients can explode when entropy $D(t)$ becomes very small:
+- Direct formula: $\text{base}_{\text{theta}} = \frac{C_t \cdot R_t}{D_t + \epsilon}$
 - When $D_t \to 0$: explosion occurs
-- With log: $\text{base\_theta} = \log(ratio + 1.0)$ grows linearly in log-space
+- With log: $\text{base}_{\text{theta}} = \log(\text{ratio} + 1.0)$ grows linearly in log-space
 
 ### Why Golden Ratio + Multi-Scale?
 
@@ -379,9 +378,9 @@ The quasi-periodic schedule with mixed frequencies creates:
 
 ### Why Does This Help with Noise?
 
-The D(t) entropy term acts as a "coherence police":
-- When fitting clean data: Activations organize coherently → D(t) decreases → Θ rises → model is rewarded
-- When fitting noise: Activations become chaotic → D(t) increases → Θ falls → model is penalized
+The $D(t)$ entropy term acts as a "coherence police":
+- When fitting clean data: Activations organize coherently → $D(t)$ decreases → $\Theta$ rises → model is rewarded
+- When fitting noise: Activations become chaotic → $D(t)$ increases → $\Theta$ falls → model is penalized
 - Result: Natural noise resistance without explicit regularization
 
 ---
@@ -400,10 +399,10 @@ If you use CoherenceNet in your research, please cite:
 
 ```bibtex
 @software{coherencenet2026,
-  title={CoherenceNet V1.0: Learning with Internal Structural Coherence},
+  title={CoherenceNet V1.1: Learning with Internal Structural Coherence},
   author={Your Organization},
   year={2026},
-  url={https://github.com/your-repo/coherencenet}
+  url={[https://github.com/dobrix13/CoherenceNet-V1.1.git](https://github.com/dobrix13/CoherenceNet-V1.1.git)}
 }
 ```
 
@@ -419,9 +418,10 @@ MIT License. See LICENSE file for details.
 
 For questions, issues, or suggestions:
 - Create an issue on GitHub
-- Contact: [your-email@example.com]
+- Contact: unsichtbare-witz@dobrix.org
 
 ---
 
 **Last Updated:** April 25, 2026  
-**CoherenceNet Version:** 1.0.0
+**CoherenceNet Version:** 1.1.0
+```
