@@ -1,5 +1,5 @@
 param(
-    [string]$PythonExe = "c:/Users/aldis/Desktop/Create with Code/coherencenet/.venv/Scripts/python.exe"
+    [string]$PythonExe = ".\.venv\Scripts\python.exe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,7 +10,11 @@ Write-Host "══════════════════════�
 Write-Host ""
 
 if (-not (Test-Path $PythonExe)) {
-    throw "Python executable not found: $PythonExe"
+    $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -eq $pythonCommand) {
+        throw "Python executable not found. Activate a virtual environment or install python on PATH."
+    }
+    $PythonExe = $pythonCommand.Source
 }
 
 if (-not (Test-Path "results")) {

@@ -69,6 +69,7 @@ class StandardVisionNet(nn.Module):
     def __init__(self, channels: Tuple[int, int, int] = (27, 54, 108), num_classes: int = 10):
         super().__init__()
         c1, c2, c3 = channels
+        self.channels = channels
         self.features = nn.Sequential(
             nn.Conv2d(3, c1, kernel_size=3, padding=1),
             nn.BatchNorm2d(c1),
@@ -114,6 +115,7 @@ class ThetaAwareVisionNetV2(nn.Module):
         super().__init__()
 
         c1, c2, c3 = channels
+        self.channels = channels
         self.use_hexa_mirror = v2_config.use_hexa_mirror
         self.conv1 = nn.Conv2d(input_channels, c1, kernel_size=3, padding=1)
         self.bn1 = nn.BatchNorm2d(c1)
@@ -121,7 +123,6 @@ class ThetaAwareVisionNetV2(nn.Module):
         self.bn2 = nn.BatchNorm2d(c2)
         self.conv3 = nn.Conv2d(c2, c3, kernel_size=3, padding=1)
         self.bn3 = nn.BatchNorm2d(c3)
-        self.dropout = nn.Dropout(p=0.2)
 
         self.psi_base = psi_base
         self.head = nn.Sequential(
@@ -132,11 +133,7 @@ class ThetaAwareVisionNetV2(nn.Module):
         )
 
         if self.use_hexa_mirror:
-            self.pre_mirror = nn.Sequential(
-                nn.Linear(c3, 256),
-                nn.ReLU(inplace=True),
-            )
-            self.mirror_engine = HexaMirrorEngine(in_features=256, proj_dim=27)
+            self.mirror_engine = HexaMirrorEngine(in_features=c3, proj_dim=27)
             self.mirror_head = nn.Sequential(
                 nn.Linear(27, c2),
                 nn.ReLU(inplace=True),
@@ -144,7 +141,6 @@ class ThetaAwareVisionNetV2(nn.Module):
                 nn.Linear(c2, num_classes),
             )
         else:
-            self.pre_mirror = None
             self.mirror_engine = None
             self.mirror_head = None
 
@@ -168,26 +164,22 @@ class ThetaAwareVisionNetV2(nn.Module):
         x = F.relu(self.bn3(self.conv3(x)))
         x = F.adaptive_avg_pool2d(x, (1, 1))
 
-        activations = x.flatten(1)
-        latent = self.dropout(activations)
+        original_activations = x.flatten(1)
 
         if self.use_hexa_mirror:
-            mirror_input = self.pre_mirror(latent)
             mirror_repr, mirror_dist = self.mirror_engine(
-                mirror_input,
+                original_activations,
                 apply_hard_gate=apply_hard_gate,
                 soft_attenuation=soft_attenuation,
             )
             logits = self.mirror_head(mirror_repr)
-            output_activations = mirror_repr
         else:
-            logits = self.head(latent)
-            output_activations = activations
-            mirror_dist = activations.new_tensor(0.0)
+            logits = self.head(original_activations)
+            mirror_dist = original_activations.new_tensor(0.0)
 
         if return_activations:
-            return logits, output_activations, mirror_dist
-        return logits, output_activations, mirror_dist
+            return logits, original_activations, mirror_dist
+        return logits, original_activations, mirror_dist
 
 
 class NoisyLabelDataset(Dataset):
@@ -314,7 +306,8 @@ def train_coherence_epoch(
     running_loss = 0.0
     theta_sum = 0.0
     ema_dist_sum = 0.0
-    gate_active_sum = 0.0
+    trigger_request_sum = 0.0
+    actual_gate_sum = 0.0
     gate_mean_sum = 0.0
     mirror_loss_sum = 0.0
     c_sum = 0.0
@@ -323,12 +316,35 @@ def train_coherence_epoch(
     total = 0
     n_batches = 0
     step_t = step_start
+    ablation_mode = v2_config.ablation_mode
+    penalty_enabled = ablation_mode in {"full", "no_hack", "hard_gate", "soft_gate"}
+    trigger_enabled = ablation_mode in {"full", "no_penalty", "hard_gate", "soft_gate", "no_hack"}
+    hard_gate_enabled = ablation_mode in {"full", "hard_gate"}
+    soft_gate_enabled = ablation_mode == "soft_gate"
+
     for x, y in loader:
         x = x.to(device)
         y = y.to(device)
-        apply_hard_gate = bool(v2_state["is_hacking"])
-        gate_active = int(apply_hard_gate)
-        soft_attenuation = 0.0 if apply_hard_gate else 1.0
+        is_hacking_now = bool(v2_state["is_hacking"])
+        wanted_to_hack = int(is_hacking_now)
+        if soft_gate_enabled:
+            if is_hacking_now:
+                soft_attenuation = max(
+                    0.0,
+                    1.0 - (float(v2_state["ema_dist"]) / max(1e-8, v2_config.mirror_threshold_high)),
+                )
+            else:
+                soft_attenuation = 1.0
+            apply_hard_gate = False
+            actually_applied_gate = False
+        elif hard_gate_enabled:
+            apply_hard_gate = is_hacking_now
+            soft_attenuation = 0.0 if apply_hard_gate else 1.0
+            actually_applied_gate = bool(apply_hard_gate)
+        else:
+            apply_hard_gate = False
+            soft_attenuation = 1.0
+            actually_applied_gate = False
 
         optimizer.zero_grad()
         logits, activations, mirror_dist = model(
@@ -344,7 +360,7 @@ def train_coherence_epoch(
         model.set_theta(theta_full)
         loss_total = loss_task - (cdm.lambda_coherence * base_theta_tensor)
 
-        if v2_config.use_hexa_mirror:
+        if v2_config.use_hexa_mirror and penalty_enabled and epoch_idx >= v2_config.mirror_warmup_epochs:
             mirror_penalty = v2_config.lambda_mirror * mirror_dist
             loss_total = loss_total + mirror_penalty
         else:
@@ -354,6 +370,9 @@ def train_coherence_epoch(
         v2_state["ema_dist"] = ((1.0 - MIRROR_EMA_ALPHA) * float(v2_state["ema_dist"])) + (MIRROR_EMA_ALPHA * mirror_dist_value)
 
         if not v2_config.use_hexa_mirror:
+            v2_state["is_hacking"] = False
+            v2_state["cooldown_counter"] = 0
+        elif not trigger_enabled:
             v2_state["is_hacking"] = False
             v2_state["cooldown_counter"] = 0
         elif epoch_idx < v2_config.mirror_warmup_epochs:
@@ -379,7 +398,8 @@ def train_coherence_epoch(
         running_loss += loss_task.item() * batch_size
         theta_sum += float(theta_full)
         ema_dist_sum += float(v2_state["ema_dist"])
-        gate_active_sum += float(gate_active)
+        trigger_request_sum += float(wanted_to_hack)
+        actual_gate_sum += float(int(actually_applied_gate))
         gate_mean_sum += float(soft_attenuation)
         mirror_loss_sum += float(mirror_penalty.detach().item())
         c_sum += c_t
@@ -392,7 +412,8 @@ def train_coherence_epoch(
     metrics = {
         "theta": theta_sum / max(1, n_batches),
         "ema_dist": ema_dist_sum / max(1, n_batches),
-        "gate_active": gate_active_sum / max(1, n_batches),
+        "trigger_request_rate": trigger_request_sum / max(1, n_batches),
+        "actual_gate_rate": actual_gate_sum / max(1, n_batches),
         "gate_mean": gate_mean_sum / max(1, n_batches),
         "loss_mirror": mirror_loss_sum / max(1, n_batches),
         "c_t": c_sum / max(1, n_batches),
@@ -414,7 +435,8 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
 
     telemetry = {
         "v2_ema_dist_history": history["v2_ema_dist_history"],
-        "v2_trigger_rate_history": history["v2_trigger_rate_history"],
+        "v2_trigger_request_rate_history": history["v2_trigger_request_rate_history"],
+        "v2_actual_gate_rate_history": history["v2_actual_gate_rate_history"],
         "v2_gate_mean_history": history["v2_gate_mean_history"],
         "v2_loss_mirror_history": history["v2_loss_mirror_history"],
     }
@@ -468,16 +490,16 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
     ax.grid(alpha=0.3)
 
     ax_r = ax.twinx()
-    trigger_percent = 100.0 * np.array(history["v2_trigger_rate_history"], dtype=np.float64)
+    trigger_percent = 100.0 * np.array(history["v2_trigger_request_rate_history"], dtype=np.float64)
     trigger_line = ax_r.plot(
         epochs,
         trigger_percent,
         color="#2980b9",
         linewidth=2.2,
         linestyle="--",
-        label="Hack-1 Activity %",
+        label="Stress Trigger (Wanted to Hack) %",
     )
-    ax_r.set_ylabel("Hack-1 Activity %", color="#2980b9")
+    ax_r.set_ylabel("Stress Trigger %", color="#2980b9")
     ax_r.tick_params(axis="y", labelcolor="#2980b9")
 
     aux_ax = ax.inset_axes([0.08, 0.58, 0.34, 0.28])
@@ -615,9 +637,11 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         "noisy_acc_b": [],
         "theta_b": [],
         "ema_dist_b": [],
-        "gate_active_b": [],
+        "trigger_request_b": [],
+        "actual_gate_b": [],
         "v2_ema_dist_history": [],
-        "v2_trigger_rate_history": [],
+        "v2_trigger_request_rate_history": [],
+        "v2_actual_gate_rate_history": [],
         "v2_gate_mean_history": [],
         "v2_loss_mirror_history": [],
     }
@@ -657,9 +681,11 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         history["noisy_acc_b"].append(noisy_b)
         history["theta_b"].append(epoch_metrics["theta"])
         history["ema_dist_b"].append(epoch_metrics["ema_dist"])
-        history["gate_active_b"].append(epoch_metrics["gate_active"])
+        history["trigger_request_b"].append(epoch_metrics["trigger_request_rate"])
+        history["actual_gate_b"].append(epoch_metrics["actual_gate_rate"])
         history["v2_ema_dist_history"].append(epoch_metrics["ema_dist"])
-        history["v2_trigger_rate_history"].append(epoch_metrics["gate_active"])
+        history["v2_trigger_request_rate_history"].append(epoch_metrics["trigger_request_rate"])
+        history["v2_actual_gate_rate_history"].append(epoch_metrics["actual_gate_rate"])
         history["v2_gate_mean_history"].append(epoch_metrics["gate_mean"])
         history["v2_loss_mirror_history"].append(epoch_metrics["loss_mirror"])
 
@@ -669,7 +695,8 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
             f"Noisy A:{noisy_a:.4f} B:{noisy_b:.4f} | Theta:{epoch_metrics['theta']:.3f} | "
             f"C:{epoch_metrics['c_t']:.3f} R:{epoch_metrics['r_t']:.3f} D:{epoch_metrics['d_t']:.3f} | "
             f"EmaDist:{epoch_metrics['ema_dist']:.3f} "
-            f"GateActive:{epoch_metrics['gate_active']:.2f}"
+            f"WantedHack:{epoch_metrics['trigger_request_rate']:.2f} "
+            f"ActualGate:{epoch_metrics['actual_gate_rate']:.2f}"
         )
 
     save_outputs(args, history)
