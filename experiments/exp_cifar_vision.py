@@ -32,7 +32,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from core import CoherenceDynamicsModule, HarmonicOptimizer, ThetaAwareVisionNet
+from core import CoherenceDynamicsModule, HarmonicOptimizer, HexaMirrorEngine
 
 
 @dataclass(frozen=True)
@@ -94,6 +94,96 @@ class StandardVisionNet(nn.Module):
         if return_activations:
             return logits, activations
         return logits
+
+
+class ThetaAwareVisionNetV2(nn.Module):
+    """Vision model with optional HexaMirrorEngine latent processing."""
+
+    def __init__(
+        self,
+        v2_config: V2MirrorConfig,
+        input_channels: int = 3,
+        channels: Tuple[int, int, int] = (27, 54, 108),
+        num_classes: int = 10,
+        psi_base: float = 27.0,
+    ):
+        super().__init__()
+
+        c1, c2, c3 = channels
+        self.use_hexa_mirror = v2_config.use_hexa_mirror
+        self.conv1 = nn.Conv2d(input_channels, c1, kernel_size=3, padding=1)
+        self.bn1 = nn.BatchNorm2d(c1)
+        self.conv2 = nn.Conv2d(c1, c2, kernel_size=3, padding=1)
+        self.bn2 = nn.BatchNorm2d(c2)
+        self.conv3 = nn.Conv2d(c2, c3, kernel_size=3, padding=1)
+        self.bn3 = nn.BatchNorm2d(c3)
+        self.dropout = nn.Dropout(p=0.2)
+
+        self.psi_base = psi_base
+        self.head = nn.Sequential(
+            nn.Linear(c3, c2),
+            nn.ReLU(inplace=True),
+            nn.Dropout(p=0.2),
+            nn.Linear(c2, num_classes),
+        )
+
+        if self.use_hexa_mirror:
+            self.pre_mirror = nn.Sequential(
+                nn.Linear(c3, 256),
+                nn.ReLU(inplace=True),
+            )
+            self.mirror_engine = HexaMirrorEngine(in_features=256, proj_dim=27)
+            self.mirror_head = nn.Sequential(
+                nn.Linear(27, c2),
+                nn.ReLU(inplace=True),
+                nn.Dropout(p=0.2),
+                nn.Linear(c2, num_classes),
+            )
+        else:
+            self.pre_mirror = None
+            self.mirror_engine = None
+            self.mirror_head = None
+
+    def set_theta(self, theta: float) -> None:
+        """Compatibility shim for the existing training loop."""
+        self.theta_smoothed = theta
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        return_activations: bool = False,
+        apply_hard_gate: bool = False,
+        soft_attenuation: float = 1.0,
+    ):
+        x = F.relu(self.bn1(self.conv1(x)))
+        x = F.max_pool2d(x, 2)
+
+        x = F.relu(self.bn2(self.conv2(x)))
+        x = F.max_pool2d(x, 2)
+
+        x = F.relu(self.bn3(self.conv3(x)))
+        x = F.adaptive_avg_pool2d(x, (1, 1))
+
+        activations = x.flatten(1)
+        latent = self.dropout(activations)
+
+        if self.use_hexa_mirror:
+            mirror_input = self.pre_mirror(latent)
+            mirror_repr, mirror_dist = self.mirror_engine(
+                mirror_input,
+                apply_hard_gate=apply_hard_gate,
+                soft_attenuation=soft_attenuation,
+            )
+            logits = self.mirror_head(mirror_repr)
+            output_activations = mirror_repr
+        else:
+            logits = self.head(latent)
+            output_activations = activations
+            mirror_dist = activations.new_tensor(0.0)
+
+        if return_activations:
+            return logits, output_activations, mirror_dist
+        return logits, output_activations, mirror_dist
 
 
 class NoisyLabelDataset(Dataset):
@@ -178,7 +268,8 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> floa
         for x, y in loader:
             x = x.to(device)
             y = y.to(device)
-            logits = model(x)
+            outputs = model(x)
+            logits = outputs[0] if isinstance(outputs, tuple) else outputs
             preds = torch.argmax(logits, dim=1)
             correct += (preds == y).sum().item()
             total += y.size(0)
@@ -203,7 +294,7 @@ def train_baseline_epoch(model: nn.Module, loader: DataLoader, optimizer: torch.
 
 
 def train_coherence_epoch(
-    model: ThetaAwareVisionNet,
+    model: nn.Module,
     loader: DataLoader,
     optimizer: torch.optim.Optimizer,
     harmonic_optimizer: HarmonicOptimizer,
@@ -211,26 +302,47 @@ def train_coherence_epoch(
     criterion: nn.Module,
     device: torch.device,
     step_start: int,
-) -> Tuple[float, float, int]:
+    v2_config: V2MirrorConfig,
+) -> Tuple[float, Dict[str, float], int]:
     model.train()
     running_loss = 0.0
     theta_sum = 0.0
+    mirror_dist_sum = 0.0
+    gate_active_sum = 0.0
+    c_sum = 0.0
+    r_sum = 0.0
+    d_sum = 0.0
     total = 0
     n_batches = 0
     step_t = step_start
+    is_hacking = False
 
     for x, y in loader:
         x = x.to(device)
         y = y.to(device)
+        gate_active = int(is_hacking)
 
         optimizer.zero_grad()
-        logits, activations = model(x, return_activations=True)
+        logits, activations, mirror_dist = model(
+            x,
+            return_activations=True,
+            apply_hard_gate=is_hacking,
+        )
         loss_task = criterion(logits, y)
         loss_task.backward(retain_graph=True)
 
-        theta_full, _, _, _, base_theta_tensor = cdm(activations, model, step_t)
+        theta_full, c_t, r_t, d_t, base_theta_tensor = cdm(activations, model, step_t)
         model.set_theta(theta_full)
         loss_total = loss_task - (cdm.lambda_coherence * base_theta_tensor)
+
+        if v2_config.use_hexa_mirror:
+            mirror_penalty = v2_config.lambda_mirror * mirror_dist
+            loss_total = loss_total + mirror_penalty
+        else:
+            mirror_penalty = mirror_dist.new_tensor(0.0)
+
+        mirror_dist_value = float(mirror_dist.detach().item())
+        is_hacking = mirror_dist_value > v2_config.mirror_threshold_high
 
         optimizer.zero_grad()
         loss_total.backward()
@@ -239,11 +351,24 @@ def train_coherence_epoch(
         batch_size = y.size(0)
         running_loss += loss_task.item() * batch_size
         theta_sum += float(theta_full)
+        mirror_dist_sum += mirror_dist_value
+        gate_active_sum += float(gate_active)
+        c_sum += c_t
+        r_sum += r_t
+        d_sum += d_t
         total += batch_size
         n_batches += 1
         step_t += 1
 
-    return running_loss / max(1, total), theta_sum / max(1, n_batches), step_t
+    metrics = {
+        "theta": theta_sum / max(1, n_batches),
+        "mirror_dist": mirror_dist_sum / max(1, n_batches),
+        "gate_active": gate_active_sum / max(1, n_batches),
+        "c_t": c_sum / max(1, n_batches),
+        "r_t": r_sum / max(1, n_batches),
+        "d_t": d_sum / max(1, n_batches),
+    }
+    return running_loss / max(1, total), metrics, step_t
 
 
 def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> None:
@@ -379,7 +504,7 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
     model_a.load_state_dict(copy.deepcopy(init_state))
     opt_a = torch.optim.Adam(model_a.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
-    model_b = ThetaAwareVisionNet(psi_base=args.psi_base).to(device)
+    model_b = ThetaAwareVisionNetV2(v2_config=v2_config, psi_base=args.psi_base).to(device)
     model_b.load_state_dict(copy.deepcopy(init_state), strict=False)
     opt_b = torch.optim.Adam(model_b.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     cdm = CoherenceDynamicsModule(
@@ -398,12 +523,24 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         "noisy_acc_a": [],
         "noisy_acc_b": [],
         "theta_b": [],
+        "mirror_dist_b": [],
+        "gate_active_b": [],
     }
 
     step_t = 0
     for epoch in range(1, args.epochs + 1):
         loss_a = train_baseline_epoch(model_a, train_loader, opt_a, criterion, device)
-        loss_b, theta_b, step_t = train_coherence_epoch(model_b, train_loader, opt_b, harmonic_opt, cdm, criterion, device, step_t)
+        loss_b, epoch_metrics, step_t = train_coherence_epoch(
+            model_b,
+            train_loader,
+            opt_b,
+            harmonic_opt,
+            cdm,
+            criterion,
+            device,
+            step_t,
+            v2_config,
+        )
 
         clean_a = evaluate(model_a, clean_loader, device)
         clean_b = evaluate(model_b, clean_loader, device)
@@ -416,12 +553,16 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         history["clean_acc_b"].append(clean_b)
         history["noisy_acc_a"].append(noisy_a)
         history["noisy_acc_b"].append(noisy_b)
-        history["theta_b"].append(theta_b)
+        history["theta_b"].append(epoch_metrics["theta"])
+        history["mirror_dist_b"].append(epoch_metrics["mirror_dist"])
+        history["gate_active_b"].append(epoch_metrics["gate_active"])
 
         print(
             f"Epoch {epoch:02d}/{args.epochs} | Loss A:{loss_a:.4f} B:{loss_b:.4f} | "
             f"Clean A:{clean_a:.4f} B:{clean_b:.4f} | "
-            f"Noisy A:{noisy_a:.4f} B:{noisy_b:.4f} | Theta:{theta_b:.3f}"
+            f"Noisy A:{noisy_a:.4f} B:{noisy_b:.4f} | Theta:{epoch_metrics['theta']:.3f} | "
+            f"C:{epoch_metrics['c_t']:.3f} R:{epoch_metrics['r_t']:.3f} D:{epoch_metrics['d_t']:.3f} | "
+            f"MirrorDist:{epoch_metrics['mirror_dist']:.3f} GateActive:{epoch_metrics['gate_active']:.2f}"
         )
 
     save_outputs(args, history)
