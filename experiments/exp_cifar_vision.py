@@ -35,6 +35,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from core import CoherenceDynamicsModule, HarmonicOptimizer, HexaMirrorEngine
 
 
+MIRROR_EMA_ALPHA = 0.1
+MIRROR_COOLDOWN_STEPS = 50
+
+
 @dataclass(frozen=True)
 class V2MirrorConfig:
     """Experimental V2.0 HexaMirror configuration scaffold."""
@@ -302,12 +306,14 @@ def train_coherence_epoch(
     criterion: nn.Module,
     device: torch.device,
     step_start: int,
+    epoch_idx: int,
     v2_config: V2MirrorConfig,
-) -> Tuple[float, Dict[str, float], int]:
+    v2_state: Dict[str, float | bool | int],
+) -> Tuple[float, Dict[str, float], int, Dict[str, float | bool | int]]:
     model.train()
     running_loss = 0.0
     theta_sum = 0.0
-    mirror_dist_sum = 0.0
+    ema_dist_sum = 0.0
     gate_active_sum = 0.0
     c_sum = 0.0
     r_sum = 0.0
@@ -315,18 +321,17 @@ def train_coherence_epoch(
     total = 0
     n_batches = 0
     step_t = step_start
-    is_hacking = False
-
     for x, y in loader:
         x = x.to(device)
         y = y.to(device)
-        gate_active = int(is_hacking)
+        apply_hard_gate = bool(v2_state["is_hacking"])
+        gate_active = int(apply_hard_gate)
 
         optimizer.zero_grad()
         logits, activations, mirror_dist = model(
             x,
             return_activations=True,
-            apply_hard_gate=is_hacking,
+            apply_hard_gate=apply_hard_gate,
         )
         loss_task = criterion(logits, y)
         loss_task.backward(retain_graph=True)
@@ -342,7 +347,25 @@ def train_coherence_epoch(
             mirror_penalty = mirror_dist.new_tensor(0.0)
 
         mirror_dist_value = float(mirror_dist.detach().item())
-        is_hacking = mirror_dist_value > v2_config.mirror_threshold_high
+        v2_state["ema_dist"] = ((1.0 - MIRROR_EMA_ALPHA) * float(v2_state["ema_dist"])) + (MIRROR_EMA_ALPHA * mirror_dist_value)
+
+        if not v2_config.use_hexa_mirror:
+            v2_state["is_hacking"] = False
+            v2_state["cooldown_counter"] = 0
+        elif epoch_idx < v2_config.mirror_warmup_epochs:
+            v2_state["is_hacking"] = False
+        else:
+            if v2_state["cooldown_counter"] > 0:
+                v2_state["cooldown_counter"] -= 1
+
+            if not v2_state["is_hacking"] and v2_state["cooldown_counter"] <= 0:
+                if float(v2_state["ema_dist"]) > v2_config.mirror_threshold_high:
+                    v2_state["is_hacking"] = True
+
+            if v2_state["is_hacking"]:
+                if float(v2_state["ema_dist"]) < v2_config.mirror_threshold_low:
+                    v2_state["is_hacking"] = False
+                    v2_state["cooldown_counter"] = MIRROR_COOLDOWN_STEPS
 
         optimizer.zero_grad()
         loss_total.backward()
@@ -351,7 +374,7 @@ def train_coherence_epoch(
         batch_size = y.size(0)
         running_loss += loss_task.item() * batch_size
         theta_sum += float(theta_full)
-        mirror_dist_sum += mirror_dist_value
+        ema_dist_sum += float(v2_state["ema_dist"])
         gate_active_sum += float(gate_active)
         c_sum += c_t
         r_sum += r_t
@@ -362,13 +385,14 @@ def train_coherence_epoch(
 
     metrics = {
         "theta": theta_sum / max(1, n_batches),
-        "mirror_dist": mirror_dist_sum / max(1, n_batches),
+        "ema_dist": ema_dist_sum / max(1, n_batches),
         "gate_active": gate_active_sum / max(1, n_batches),
         "c_t": c_sum / max(1, n_batches),
         "r_t": r_sum / max(1, n_batches),
         "d_t": d_sum / max(1, n_batches),
     }
-    return running_loss / max(1, total), metrics, step_t
+    next_state = dict(v2_state)
+    return running_loss / max(1, total), metrics, step_t, next_state
 
 
 def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> None:
@@ -523,14 +547,19 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         "noisy_acc_a": [],
         "noisy_acc_b": [],
         "theta_b": [],
-        "mirror_dist_b": [],
+        "ema_dist_b": [],
         "gate_active_b": [],
     }
 
     step_t = 0
+    v2_state: Dict[str, float | bool | int] = {
+        "ema_dist": 0.0,
+        "is_hacking": False,
+        "cooldown_counter": 0,
+    }
     for epoch in range(1, args.epochs + 1):
         loss_a = train_baseline_epoch(model_a, train_loader, opt_a, criterion, device)
-        loss_b, epoch_metrics, step_t = train_coherence_epoch(
+        loss_b, epoch_metrics, step_t, v2_state = train_coherence_epoch(
             model_b,
             train_loader,
             opt_b,
@@ -539,7 +568,9 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
             criterion,
             device,
             step_t,
+            epoch,
             v2_config,
+            v2_state,
         )
 
         clean_a = evaluate(model_a, clean_loader, device)
@@ -554,7 +585,7 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         history["noisy_acc_a"].append(noisy_a)
         history["noisy_acc_b"].append(noisy_b)
         history["theta_b"].append(epoch_metrics["theta"])
-        history["mirror_dist_b"].append(epoch_metrics["mirror_dist"])
+        history["ema_dist_b"].append(epoch_metrics["ema_dist"])
         history["gate_active_b"].append(epoch_metrics["gate_active"])
 
         print(
@@ -562,7 +593,8 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
             f"Clean A:{clean_a:.4f} B:{clean_b:.4f} | "
             f"Noisy A:{noisy_a:.4f} B:{noisy_b:.4f} | Theta:{epoch_metrics['theta']:.3f} | "
             f"C:{epoch_metrics['c_t']:.3f} R:{epoch_metrics['r_t']:.3f} D:{epoch_metrics['d_t']:.3f} | "
-            f"MirrorDist:{epoch_metrics['mirror_dist']:.3f} GateActive:{epoch_metrics['gate_active']:.2f}"
+            f"EmaDist:{epoch_metrics['ema_dist']:.3f} "
+            f"GateActive:{epoch_metrics['gate_active']:.2f}"
         )
 
     save_outputs(args, history)
