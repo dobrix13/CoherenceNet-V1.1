@@ -315,6 +315,8 @@ def train_coherence_epoch(
     theta_sum = 0.0
     ema_dist_sum = 0.0
     gate_active_sum = 0.0
+    gate_mean_sum = 0.0
+    mirror_loss_sum = 0.0
     c_sum = 0.0
     r_sum = 0.0
     d_sum = 0.0
@@ -326,12 +328,14 @@ def train_coherence_epoch(
         y = y.to(device)
         apply_hard_gate = bool(v2_state["is_hacking"])
         gate_active = int(apply_hard_gate)
+        soft_attenuation = 0.0 if apply_hard_gate else 1.0
 
         optimizer.zero_grad()
         logits, activations, mirror_dist = model(
             x,
             return_activations=True,
             apply_hard_gate=apply_hard_gate,
+            soft_attenuation=soft_attenuation,
         )
         loss_task = criterion(logits, y)
         loss_task.backward(retain_graph=True)
@@ -376,6 +380,8 @@ def train_coherence_epoch(
         theta_sum += float(theta_full)
         ema_dist_sum += float(v2_state["ema_dist"])
         gate_active_sum += float(gate_active)
+        gate_mean_sum += float(soft_attenuation)
+        mirror_loss_sum += float(mirror_penalty.detach().item())
         c_sum += c_t
         r_sum += r_t
         d_sum += d_t
@@ -387,6 +393,8 @@ def train_coherence_epoch(
         "theta": theta_sum / max(1, n_batches),
         "ema_dist": ema_dist_sum / max(1, n_batches),
         "gate_active": gate_active_sum / max(1, n_batches),
+        "gate_mean": gate_mean_sum / max(1, n_batches),
+        "loss_mirror": mirror_loss_sum / max(1, n_batches),
         "c_t": c_sum / max(1, n_batches),
         "r_t": r_sum / max(1, n_batches),
         "d_t": d_sum / max(1, n_batches),
@@ -404,10 +412,20 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(history, handle, indent=2)
 
-    epochs = np.arange(1, len(history["loss_a"]) + 1)
-    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
+    telemetry = {
+        "v2_ema_dist_history": history["v2_ema_dist_history"],
+        "v2_trigger_rate_history": history["v2_trigger_rate_history"],
+        "v2_gate_mean_history": history["v2_gate_mean_history"],
+        "v2_loss_mirror_history": history["v2_loss_mirror_history"],
+    }
+    telemetry_path = output_dir / "exp_v2_telemetry.json"
+    with telemetry_path.open("w", encoding="utf-8") as handle:
+        json.dump(telemetry, handle, indent=2)
 
-    ax = axes[0]
+    epochs = np.arange(1, len(history["loss_a"]) + 1)
+    fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+
+    ax = axes[0, 0]
     ax.plot(epochs, history["loss_a"], label="Standard CNN", linewidth=2)
     ax.plot(epochs, history["loss_b"], label="ThetaAware CNN", linewidth=2)
     ax.set_title("Training Loss")
@@ -416,7 +434,7 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
     ax.grid(alpha=0.3)
     ax.legend()
 
-    ax = axes[1]
+    ax = axes[0, 1]
     ax.plot(epochs, history["clean_acc_a"], label="Standard clean", linewidth=2)
     ax.plot(epochs, history["clean_acc_b"], label="ThetaAware clean", linewidth=2)
     ax.plot(epochs, history["noisy_acc_a"], label="Standard noisy", linestyle="--", linewidth=2)
@@ -427,7 +445,7 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
     ax.grid(alpha=0.3)
     ax.legend()
 
-    ax = axes[2]
+    ax = axes[1, 0]
     ax.plot(epochs, history["theta_b"], label="Theta", color="purple", linewidth=2)
     ax.set_title("Theta Evolution")
     ax.set_xlabel("Epoch")
@@ -435,14 +453,63 @@ def save_outputs(args: argparse.Namespace, history: Dict[str, List[float]]) -> N
     ax.grid(alpha=0.3)
     ax.legend()
 
+    ax = axes[1, 1]
+    stress_line = ax.plot(
+        epochs,
+        history["v2_ema_dist_history"],
+        color="#c0392b",
+        linewidth=2.4,
+        label="EMA Distance",
+    )
+    ax.set_title("V2 Internal Dynamics")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("EMA Distance", color="#c0392b")
+    ax.tick_params(axis="y", labelcolor="#c0392b")
+    ax.grid(alpha=0.3)
+
+    ax_r = ax.twinx()
+    trigger_percent = 100.0 * np.array(history["v2_trigger_rate_history"], dtype=np.float64)
+    trigger_line = ax_r.plot(
+        epochs,
+        trigger_percent,
+        color="#2980b9",
+        linewidth=2.2,
+        linestyle="--",
+        label="Hack-1 Activity %",
+    )
+    ax_r.set_ylabel("Hack-1 Activity %", color="#2980b9")
+    ax_r.tick_params(axis="y", labelcolor="#2980b9")
+
+    aux_ax = ax.inset_axes([0.08, 0.58, 0.34, 0.28])
+    aux_ax.plot(epochs, history["v2_gate_mean_history"], color="#16a085", linewidth=1.6)
+    aux_ax.set_title("Gate Mean", fontsize=9)
+    aux_ax.tick_params(labelsize=8)
+    aux_ax.grid(alpha=0.2)
+
+    aux_ax2 = ax.inset_axes([0.56, 0.58, 0.34, 0.28])
+    aux_ax2.plot(epochs, history["v2_loss_mirror_history"], color="#8e44ad", linewidth=1.6)
+    aux_ax2.set_title("Mirror Loss", fontsize=9)
+    aux_ax2.tick_params(labelsize=8)
+    aux_ax2.grid(alpha=0.2)
+
+    lines = stress_line + trigger_line
+    labels = [line.get_label() for line in lines]
+    ax.legend(lines, labels, loc="upper left")
+
+    fig.suptitle("CoherenceNet CIFAR Comparison with V2 HexaMirror Telemetry", fontsize=14)
     fig.tight_layout()
     fig_path = output_dir / f"{stem}.png"
     fig.savefig(fig_path, dpi=150, bbox_inches="tight")
+
+    comparison_path = output_dir / "exp_v2_full_comparison.png"
+    fig.savefig(comparison_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
 
     print("\nSaved outputs:")
     print(f"- {metrics_path}")
+    print(f"- {telemetry_path}")
     print(f"- {fig_path}")
+    print(f"- {comparison_path}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -549,6 +616,10 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         "theta_b": [],
         "ema_dist_b": [],
         "gate_active_b": [],
+        "v2_ema_dist_history": [],
+        "v2_trigger_rate_history": [],
+        "v2_gate_mean_history": [],
+        "v2_loss_mirror_history": [],
     }
 
     step_t = 0
@@ -587,6 +658,10 @@ def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
         history["theta_b"].append(epoch_metrics["theta"])
         history["ema_dist_b"].append(epoch_metrics["ema_dist"])
         history["gate_active_b"].append(epoch_metrics["gate_active"])
+        history["v2_ema_dist_history"].append(epoch_metrics["ema_dist"])
+        history["v2_trigger_rate_history"].append(epoch_metrics["gate_active"])
+        history["v2_gate_mean_history"].append(epoch_metrics["gate_mean"])
+        history["v2_loss_mirror_history"].append(epoch_metrics["loss_mirror"])
 
         print(
             f"Epoch {epoch:02d}/{args.epochs} | Loss A:{loss_a:.4f} B:{loss_b:.4f} | "
