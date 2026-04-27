@@ -16,6 +16,7 @@ import argparse
 import copy
 import json
 import random
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -32,6 +33,18 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core import CoherenceDynamicsModule, HarmonicOptimizer, ThetaAwareVisionNet
+
+
+@dataclass(frozen=True)
+class V2MirrorConfig:
+    """Experimental V2.0 HexaMirror configuration scaffold."""
+
+    use_hexa_mirror: bool
+    lambda_mirror: float
+    mirror_threshold_high: float
+    mirror_threshold_low: float
+    mirror_warmup_epochs: int
+    ablation_mode: str
 
 
 class AddGaussianNoise:
@@ -300,11 +313,46 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--test-subset", type=int, default=3000)
     parser.add_argument("--data-dir", type=str, default="data")
     parser.add_argument("--output-dir", type=str, default="results")
+    parser.add_argument(
+        "--use-hexa-mirror",
+        action="store_true",
+        help="Enable the experimental V2.0 HexaMirrorEngine path. If disabled, V1.1 baseline behavior is used.",
+    )
+    parser.add_argument(
+        "--lambda-mirror",
+        type=float,
+        default=0.05,
+        help="Penalty weight for the future mirror stress metric (dist).",
+    )
+    parser.add_argument(
+        "--mirror-threshold-high",
+        type=float,
+        default=2.5,
+        help="Upper threshold for the future Hack -1 trigger.",
+    )
+    parser.add_argument(
+        "--mirror-threshold-low",
+        type=float,
+        default=1.5,
+        help="Lower threshold for future hysteresis cooldown.",
+    )
+    parser.add_argument(
+        "--mirror-warmup-epochs",
+        type=int,
+        default=5,
+        help="Epoch warmup before future mirror stress terms can activate.",
+    )
+    parser.add_argument(
+        "--ablation-mode",
+        type=str,
+        choices=["full", "no_hack", "no_penalty", "hard_gate", "soft_gate"],
+        default="full",
+        help="Experimental V2.0 ablation selector.",
+    )
     return parser.parse_args()
 
 
-def main() -> None:
-    args = parse_args()
+def main(args: argparse.Namespace, v2_config: V2MirrorConfig) -> None:
     seed_everything(args.seed)
 
     device = torch.device(args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -314,6 +362,11 @@ def main() -> None:
     print(
         f"Config | epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}, "
         f"psi={args.psi_base}, label_noise={args.label_noise}, noise_std={args.noise_std}"
+    )
+    print(
+        f"V2 Mirror Config | enabled={v2_config.use_hexa_mirror}, mode={v2_config.ablation_mode}, "
+        f"lambda_mirror={v2_config.lambda_mirror}, thr_high={v2_config.mirror_threshold_high}, "
+        f"thr_low={v2_config.mirror_threshold_low}, warmup={v2_config.mirror_warmup_epochs}"
     )
     print(f"Using device: {device}")
 
@@ -380,4 +433,13 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    args = parse_args()
+    v2_config = V2MirrorConfig(
+        use_hexa_mirror=args.use_hexa_mirror,
+        lambda_mirror=args.lambda_mirror,
+        mirror_threshold_high=args.mirror_threshold_high,
+        mirror_threshold_low=args.mirror_threshold_low,
+        mirror_warmup_epochs=args.mirror_warmup_epochs,
+        ablation_mode=args.ablation_mode,
+    )
+    main(args, v2_config)

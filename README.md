@@ -349,6 +349,30 @@ python experiments/exp_neural_coherence.py
 python experiments/exp_hybrid_coherence_pipeline.py
 ```
 
+## V2.0 HexaMirrorEngine (Experimental)
+
+CoherenceNet V2.0 introduces an experimental CIFAR control path that prepares the codebase for the HexaMirrorEngine integration.
+
+The `--use-hexa-mirror` flag activates the planned Indras Net 1+6 topology:
+- 1 central anchor pathway (Pyramid Core)
+- 6 peripheral mirror pathways (Hexa mirrors)
+
+Commit A adds configuration scaffolding only. The current V1.1 training loop remains unchanged until the V2.0 engine is implemented.
+
+Available experimental flags in `experiments/exp_cifar_vision.py`:
+- `--use-hexa-mirror`
+- `--lambda-mirror`
+- `--mirror-threshold-high`
+- `--mirror-threshold-low`
+- `--mirror-warmup-epochs`
+- `--ablation-mode {full,no_hack,no_penalty,hard_gate,soft_gate}`
+
+Example V2.0 run:
+
+```bash
+python experiments/exp_cifar_vision.py --use-hexa-mirror --lambda-mirror 0.1 --ablation-mode full
+```
+
 ### Output Files
 
 All plots are saved to `results/`:

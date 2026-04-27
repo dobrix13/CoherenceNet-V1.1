@@ -356,6 +356,61 @@ class ThetaAwareAttention(nn.Module):
         return self.out_proj(out)
 
 
+class HexaMirrorEngine(nn.Module):
+    """
+    Latent-space 1+6 topology with a central anchor and six mirror projections.
+
+    The module returns a synthesised representation and a scalar mirror stress
+    metric that measures how far the mirror projections drift from the center.
+    """
+
+    def __init__(self, in_features: int, proj_dim: int = 27):
+        super().__init__()
+        self.in_features = in_features
+        self.proj_dim = proj_dim
+        self.pyramid_core = nn.Linear(in_features, proj_dim)
+        self.mirrors = nn.ModuleList(
+            [nn.Linear(in_features, proj_dim) for _ in range(6)]
+        )
+
+    def calculate_mirror_stress(
+        self,
+        center: torch.Tensor,
+        reflections: list[torch.Tensor],
+    ) -> torch.Tensor:
+        """Return batch-mean mirror stress, where 0 = aligned and 2 = opposite."""
+        center_norm = F.normalize(center, p=2, dim=1)
+        stresses = []
+        for reflection in reflections:
+            reflection_norm = F.normalize(reflection, p=2, dim=1)
+            cos_sim = F.cosine_similarity(center_norm, reflection_norm, dim=1)
+            stresses.append(1.0 - cos_sim)
+
+        stress_tensor = torch.stack(stresses, dim=0)
+        return stress_tensor.mean()
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        apply_hard_gate: bool = False,
+        soft_attenuation: float = 1.0,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if x.dim() > 2:
+            x = x.flatten(1)
+
+        center_truth = self.pyramid_core(x)
+
+        if apply_hard_gate:
+            dist = center_truth.new_tensor(0.0)
+            return center_truth, dist
+
+        reflections = [mirror(x) for mirror in self.mirrors]
+        dist = self.calculate_mirror_stress(center_truth, reflections)
+        reflections_mean = torch.stack(reflections, dim=0).mean(dim=0)
+        output = center_truth + (soft_attenuation * reflections_mean)
+        return output, dist
+
+
 class ThetaAwareVisionNet(nn.Module):
     """
     Compact vision network with theta-aware convolutions.
