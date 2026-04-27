@@ -1,7 +1,7 @@
 #!/bin/bash
 
 ###############################################################################
-# CoherenceNet V1.0 - Test Suite Runner
+# CoherenceNet V1.1 - Test Suite Runner
 #
 # Executes legacy and hybrid experiments and generates comparison plots:
 # 1. exp_convergence.py  - Convergence speed benchmark
@@ -21,7 +21,7 @@
 set -e  # Exit on any error
 
 echo "═══════════════════════════════════════════════════════════════════"
-echo "  CoherenceNet V1.0 - Comprehensive Test Suite"
+echo "  CoherenceNet V1.1 - Comprehensive Test Suite"
 echo "═══════════════════════════════════════════════════════════════════"
 echo ""
 
@@ -80,6 +80,9 @@ run_exp "EXPERIMENT 5: SPATIAL COHERENCE FIELD" "$PYTHON experiments/exp_spatial
 run_exp "EXPERIMENT 6: NEURAL COHERENCE" "$PYTHON experiments/exp_neural_coherence.py"
 run_exp "EXPERIMENT 7: HYBRID COHERENCE PIPELINE" "$PYTHON experiments/exp_hybrid_coherence_pipeline.py"
 
+# --- V2.0 HexaMirrorEngine Tests ---
+run_exp "EXPERIMENT 8: V2 HEXAMIRROR CIFAR" "$PYTHON experiments/exp_cifar_vision.py --use-hexa-mirror --lambda-mirror 0.05 --mirror-warmup-epochs 5 --ablation-mode full"
+
 echo ""
 echo "═══════════════════════════════════════════════════════════════════"
 echo "  TEST SUITE COMPLETE ✅"
@@ -93,7 +96,9 @@ echo "   • results/exp_ablation.png"
 echo "   • results/exp_minimal_proof_multiseed.png"
 echo "   • results/exp_field_dynamics_grid96_steps240_psi27.0.png"
 echo "   • results/exp_neural_coherence.png"
-echo "   • results/exp_hybrid_coherence_pipeline.png"
+echo "   • results/exp_semantic_field.png"
+echo "   • results/exp_v2_telemetry.json"
+echo "   • results/exp_v2_full_comparison.png"
 echo ""
 echo "📖 For detailed analysis, see README.md"
 echo ""

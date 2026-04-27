@@ -351,13 +351,33 @@ python experiments/exp_hybrid_coherence_pipeline.py
 
 ## V2.0 HexaMirrorEngine (Experimental)
 
-CoherenceNet V2.0 introduces an experimental CIFAR control path that prepares the codebase for the HexaMirrorEngine integration.
+CoherenceNet V2.0 introduces an experimental CIFAR control path that augments the baseline vision model with a structured internal geometry for stress-aware regulation.
 
-The `--use-hexa-mirror` flag activates the planned Indras Net 1+6 topology:
+The `--use-hexa-mirror` flag activates the Indras Net 1+6 topology:
 - 1 central anchor pathway (Pyramid Core)
 - 6 peripheral mirror pathways (Hexa mirrors)
 
-Commit A adds configuration scaffolding only. The current V1.1 training loop remains unchanged until the V2.0 engine is implemented.
+### Architecture Summary
+
+The V2.0 latent control block is built around:
+- **1 Pyramid Core**: the central latent anchor that carries the stable task signal.
+- **6 Mirrors**: parallel latent projections that inspect the same representation from six peripheral angles.
+
+The system measures a stress signal called `dist`, which is the mean cosine misalignment between the Pyramid Core and the six Mirrors.
+
+Interpretation:
+- Low `dist`: the mirrors remain aligned with the center, indicating coherent internal structure.
+- High `dist`: the mirrors diverge from the center, indicating fragmentation, over-analysis of noise, or unstable internal geometry.
+
+### Protective Trigger: Hack -1
+
+When internal fragmentation rises too far, V2.0 can activate the protective hard gate (`Hack -1`). In practice this means the model temporarily ignores the mirror pathways and routes the latent signal only through the Pyramid Core.
+
+Interpretation:
+- `dist`: Ego / fragmentation / mirror disagreement.
+- `Hack -1`: Hard Gate / Cognitive Flexibility reset that prevents the model from overreacting to noisy reflections.
+
+This mechanism is designed to reduce flickering and gradient shock through EMA smoothing, hysteresis, and cooldown-based trigger control.
 
 Available experimental flags in `experiments/exp_cifar_vision.py`:
 - `--use-hexa-mirror`
@@ -367,10 +387,30 @@ Available experimental flags in `experiments/exp_cifar_vision.py`:
 - `--mirror-warmup-epochs`
 - `--ablation-mode {full,no_hack,no_penalty,hard_gate,soft_gate}`
 
-Example V2.0 run:
+### V2.0 Telemetry Artifacts
+
+The V2.0 CIFAR run now emits dedicated internal-dynamics artifacts:
+- `results/exp_v2_telemetry.json` - structured epoch-wise V2 telemetry for post-run analysis
+- `results/exp_v2_full_comparison.png` - master comparison figure with V2 internal dynamics panel
+
+Core telemetry streams:
+- `EMA Distance` - smoothed internal stress level
+- `Hack-1 Activity %` - percentage of batches where the protective hard gate was active
+- `Gate Mean` - average attenuation state across the epoch
+- `Mirror Loss` - average stress penalty applied during training
+
+### Reproducible Commands
+
+V1.1 baseline:
 
 ```bash
-python experiments/exp_cifar_vision.py --use-hexa-mirror --lambda-mirror 0.1 --ablation-mode full
+python experiments/exp_cifar_vision.py
+```
+
+V2.0 HexaMirror full experiment:
+
+```bash
+python experiments/exp_cifar_vision.py --use-hexa-mirror --lambda-mirror 0.1 --mirror-warmup-epochs 5 --ablation-mode full
 ```
 
 ### Output Files
@@ -385,6 +425,8 @@ All plots are saved to `results/`:
 - `exp_neural_coherence.png` - Field-coupled neural activation metrics
 - `exp_semantic_anchor_set_psi42.0.png` - Semantic anchor set resonance across perspectives
 - `exp_hybrid_coherence_pipeline.png` - End-to-end hybrid coherence pipeline metrics
+- `exp_v2_telemetry.json` - V2 HexaMirror EMA, trigger-rate, gate, and mirror-loss telemetry
+- `exp_v2_full_comparison.png` - V2 master comparison plot with internal dynamics panel
 
 ### Reproducibility Guarantee
 
